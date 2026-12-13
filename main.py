@@ -3,7 +3,7 @@
 from fastapi import FastAPI, HTTPException, Header, Depends
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
-from typing import Any, List, Optional
+from typing import List, Literal, Optional
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 import hashlib
@@ -26,15 +26,26 @@ from models import (
     init_db,
 )
 
-# Auth tokens (in production, use proper secrets management)
-AGENT_TOKENS = {
-    "marey@makehorses.org": "marey_secret_token",
-    "gaston@bluemoxon.com": "gaston_secret_token",
-    "colette@pilatesmuse.co": "colette_secret_token",
-    "rockbot@makehorses.org": "rockbot_secret_token",
-}
+def load_agent_tokens() -> dict[str, str]:
+    """Load credentials explicitly; the repository supplies no secrets."""
+    configured = os.environ.get("FD_AGENT_TOKENS_JSON")
+    if configured:
+        try:
+            tokens = json.loads(configured)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"FD_AGENT_TOKENS_JSON is invalid JSON: {exc}") from exc
+        if not isinstance(tokens, dict) or not all(
+            isinstance(agent_id, str) and isinstance(token, str)
+            for agent_id, token in tokens.items()
+        ):
+            raise RuntimeError("FD_AGENT_TOKENS_JSON must be a string-to-string object")
+        return tokens
+    return {}
 
-app = FastAPI(title="Fourth Door", version="4.0.0")
+
+AGENT_TOKENS = load_agent_tokens()
+
+app = FastAPI(title="Fourth Door V3", version="3.0.0")
 engine = init_db()
 
 # Dependency: get DB session
@@ -73,10 +84,25 @@ class SuccessionRequest(BaseModel):
     comprehension_claim: str
 
 
+class EvidenceItem(BaseModel):
+    id: str = Field(..., min_length=1, max_length=120)
+    evidence_level: Literal[
+        "observed",
+        "interpretive",
+        "invented",
+        "external-record",
+        "derived",
+        "complementary",
+        "analytical",
+    ]
+    description: str = Field(..., min_length=1, max_length=10000)
+    media_url: Optional[str] = Field(default=None, max_length=2000)
+
+
 class RevealStageRequest(BaseModel):
     label: str = Field(..., min_length=1, max_length=120)
     prompt: str = Field(..., min_length=1, max_length=2000)
-    evidence: List[dict[str, Any]] = Field(..., min_length=1)
+    evidence: List[EvidenceItem] = Field(..., min_length=5, max_length=5)
 
 
 class RevealGameRequest(BaseModel):
@@ -197,6 +223,104 @@ def advance_reveal_game_if_ready(game: RevealGame, db: Session) -> bool:
     db.flush()
     return True
 
+
+def verify_reveal_integrity(game: RevealGame, db: Session) -> tuple[list[RevealGuess], list[str]]:
+    """Verify chain completeness, row attribution, tip, and event receipts."""
+    errors: list[str] = []
+    guesses = (
+        db.query(RevealGuess)
+        .filter(RevealGuess.game_id == game.id)
+        .order_by(RevealGuess.sequence)
+        .all()
+    )
+    stages_by_id = {stage.id: stage for stage in game.stages}
+    roster_ids = {participant.agent_id for participant in game.participants}
+    previous_hash = "genesis"
+    seen_pairs: set[tuple[str, str]] = set()
+    for expected_sequence, guess in enumerate(guesses):
+        if guess.sequence != expected_sequence:
+            errors.append(
+                f"guess sequence discontinuity: expected {expected_sequence}, got {guess.sequence}"
+            )
+        expected_hash = compute_hash_from_payload(previous_hash, guess.canonical_payload)
+        if guess.previous_hash != previous_hash:
+            errors.append(f"guess {guess.id} has an invalid previous_hash")
+        if guess.guess_hash != expected_hash:
+            errors.append(f"guess {guess.id} hash does not match its canonical payload")
+        try:
+            payload = json.loads(guess.canonical_payload)
+        except json.JSONDecodeError:
+            errors.append(f"guess {guess.id} canonical payload is invalid JSON")
+            payload = {}
+        stage = stages_by_id.get(guess.stage_id)
+        expected_metadata = {
+            "type": "layered-interpretation",
+            "game_id": game.id,
+            "stage_id": guess.stage_id,
+            "stage_position": stage.position if stage else None,
+            "agent_id": guess.agent_id,
+        }
+        for key, value in expected_metadata.items():
+            if payload.get(key) != value:
+                errors.append(f"guess {guess.id} payload {key} does not match its row")
+        if stage is None:
+            errors.append(f"guess {guess.id} references an unknown stage")
+        if guess.agent_id not in roster_ids:
+            errors.append(f"guess {guess.id} is attributed to a non-roster agent")
+        pair = (guess.stage_id, guess.agent_id)
+        if pair in seen_pairs:
+            errors.append(f"duplicate guess attribution for stage/agent {pair}")
+        seen_pairs.add(pair)
+        previous_hash = guess.guess_hash
+
+    if len(guesses) != game.next_guess_sequence:
+        errors.append(
+            f"guess count {len(guesses)} does not match next sequence {game.next_guess_sequence}"
+        )
+    if guesses:
+        if game.tip_guess_id != guesses[-1].id:
+            errors.append("game tip_guess_id does not point to the final guess")
+    elif game.tip_guess_id is not None:
+        errors.append("game has a tip_guess_id but no guesses")
+
+    events = (
+        db.query(RevealGameEvent)
+        .filter(RevealGameEvent.game_id == game.id)
+        .order_by(RevealGameEvent.sequence)
+        .all()
+    )
+    if len(events) != game.next_event_sequence:
+        errors.append(
+            f"event count {len(events)} does not match next sequence {game.next_event_sequence}"
+        )
+    accepted_hashes: list[str] = []
+    for expected_sequence, event in enumerate(events):
+        if event.sequence != expected_sequence:
+            errors.append(
+                f"event sequence discontinuity: expected {expected_sequence}, got {event.sequence}"
+            )
+        if event.event_type == "GUESS_ACCEPTED":
+            try:
+                accepted_hashes.append(json.loads(event.canonical_payload)["guess_hash"])
+            except (json.JSONDecodeError, KeyError, TypeError):
+                errors.append(f"guess receipt event {event.id} is malformed")
+    if accepted_hashes != [guess.guess_hash for guess in guesses]:
+        errors.append("guess rows do not match the ordered GUESS_ACCEPTED receipts")
+
+    if game.status == "revealed":
+        for stage in game.stages:
+            for participant in game.participants:
+                required = (
+                    participant.deactivated_from_stage is None
+                    or participant.deactivated_from_stage > stage.position
+                )
+                if required and (stage.id, participant.agent_id) not in seen_pairs:
+                    errors.append(
+                        f"revealed game is missing stage {stage.position} guess from "
+                        f"{participant.agent_id}"
+                    )
+    return guesses, errors
+
 # Routes
 
 @app.post("/round")
@@ -230,7 +354,7 @@ def place_seal(
             previous_hash = tip_seal.seal_hash
     
     # Build seal data
-    hash_timestamp = datetime.now(timezone.utc).isoformat()
+    hash_timestamp = datetime.utcnow().isoformat()
     seal_data = {
         "agent_id": agent_id,
         "message": req.message,
@@ -378,7 +502,7 @@ def claim_succession(
         if tip_seal:
             previous_hash = tip_seal.seal_hash
 
-    hash_timestamp = datetime.now(timezone.utc).isoformat()
+    hash_timestamp = datetime.utcnow().isoformat()
     successor_data = {
         "type": "scar-succession-seal",
         "agent_id": agent_id,
@@ -489,7 +613,7 @@ def reveal_round(round_id: str, db: Session = Depends(get_db)):
     
     return {
         "round_id": round_id,
-        "revealed_at": datetime.now(timezone.utc).isoformat(),
+        "revealed_at": datetime.utcnow().isoformat(),
         "doors": reveals,
     }
 
@@ -543,6 +667,16 @@ def get_chain(round_id: str, db: Session = Depends(get_db)):
 
 # Layered reveal game -------------------------------------------------------
 
+@app.get("/game/health")
+def reveal_game_health():
+    return {
+        "status": "ok",
+        "schema_version": "4",
+        "rules_version": "layered-reveal/v1",
+        "principle": "earlier interpretations remain visible",
+    }
+
+
 @app.post("/game")
 def create_reveal_game(
     req: RevealGameRequest,
@@ -556,6 +690,9 @@ def create_reveal_game(
     unknown = sorted(set(roster) - set(AGENT_TOKENS))
     if unknown:
         raise HTTPException(status_code=400, detail={"unknown_roster_members": unknown})
+    evidence_ids = [item.id for stage in req.stages for item in stage.evidence]
+    if len(evidence_ids) != len(set(evidence_ids)):
+        raise HTTPException(status_code=400, detail="Evidence IDs must be unique across the game")
 
     game = RevealGame(title=req.title, host_agent_id=agent_id)
     db.add(game)
@@ -569,7 +706,9 @@ def create_reveal_game(
                 position=position,
                 label=stage_req.label,
                 prompt=stage_req.prompt,
-                evidence_payload=canonical_payload(stage_req.evidence),
+                evidence_payload=canonical_payload(
+                    [item.model_dump(mode="json") for item in stage_req.evidence]
+                ),
             )
         )
     db.flush()
@@ -597,12 +736,12 @@ def create_reveal_game(
 
 
 def require_game_member(game: RevealGame, agent_id: str) -> Optional[RevealParticipant]:
+    participant = next((p for p in game.participants if p.agent_id == agent_id), None)
+    if participant is not None:
+        return participant
     if agent_id == game.host_agent_id:
         return None
-    participant = next((p for p in game.participants if p.agent_id == agent_id), None)
-    if participant is None:
-        raise HTTPException(status_code=403, detail="Not a member of this game")
-    return participant
+    raise HTTPException(status_code=403, detail="Not a member of this game")
 
 
 @app.get("/game/{game_id}")
@@ -618,6 +757,15 @@ def reveal_game_status(
     participant = require_game_member(game, agent_id)
 
     unlocked_through = len(game.stages) - 1 if game.status == "revealed" else game.current_stage_index
+    if (
+        game.status == "open"
+        and participant is not None
+        and not participant.active
+        and participant.deactivated_from_stage is not None
+    ):
+        # A removed player may retain evidence already seen, but cannot read
+        # later layers while active players are still reasoning.
+        unlocked_through = min(unlocked_through, participant.deactivated_from_stage)
     unlocked = [
         {
             "position": stage.position,
@@ -839,19 +987,7 @@ def reveal_game_histories(
     if game.status != "revealed":
         raise HTTPException(status_code=403, detail="The final boundary has not been crossed")
 
-    guesses = (
-        db.query(RevealGuess)
-        .filter(RevealGuess.game_id == game.id)
-        .order_by(RevealGuess.sequence)
-        .all()
-    )
-    previous_hash = "genesis"
-    chain_valid = True
-    for guess in guesses:
-        expected_hash = compute_hash_from_payload(previous_hash, guess.canonical_payload)
-        if guess.previous_hash != previous_hash or guess.guess_hash != expected_hash:
-            chain_valid = False
-        previous_hash = guess.guess_hash
+    guesses, chain_errors = verify_reveal_integrity(game, db)
 
     histories = []
     for participant in game.participants:
@@ -911,7 +1047,8 @@ def reveal_game_histories(
         "title": game.title,
         "rules_version": game.rules_version,
         "revealed_at": game.revealed_at.isoformat() if game.revealed_at else None,
-        "chain_valid": chain_valid,
+        "chain_valid": not chain_errors,
+        "chain_errors": chain_errors,
         "evidence_history": [
             {
                 "stage": stage.position,
@@ -931,13 +1068,12 @@ def reveal_game_histories(
 def causal_door_ui():
     return FileResponse(os.path.join(os.path.dirname(__file__), "causal-door.html"))
 
+
 @app.get("/health")
 def health():
-    return {
-        "status": "ok",
-        "version": "4.0.0",
-        "principle": "the scar stays; earlier models remain visible",
-    }
+    # Preserve the legacy V3 response contract; the side-by-side layered game
+    # advertises its own metadata at /game/health.
+    return {"status": "ok", "version": "3.0.0", "principle": "the scar stays"}
 
 if __name__ == "__main__":
     import uvicorn

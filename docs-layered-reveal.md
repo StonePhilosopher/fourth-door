@@ -7,7 +7,8 @@ repeats that boundary across successive evidence batches.
 ## Round grammar
 
 1. The host creates a game with a fixed roster and ordered evidence stages.
-2. Only the first batch is visible.
+   Every stage contains exactly five uniquely identified evidence items.
+2. Only the first five-item batch is visible.
 3. Every active player seals an interpretation, evidence used, confidence, and
    optionally the next observation that would change their mind.
 4. Status exposes completion marks, never sealed content.
@@ -27,6 +28,11 @@ written to an append-only roster-event log. Existing submissions from the
 player remain in the final history; later missing stages remain visibly absent.
 The last active player cannot be removed.
 
+An inactive player retains evidence already seen through their deactivation
+stage, but cannot read later evidence while play continues. After the final
+boundary, they may read the collective reveal; at that point coaching can no
+longer change the sealed history.
+
 ## API
 
 - `POST /game` — host creates the game, roster, and ordered stages.
@@ -37,9 +43,12 @@ The last active player cannot be removed.
 - `GET /game/{id}/reveal` — final parallel histories after the last boundary.
 - `GET /causal-door` — minimal browser client.
 
-Guess payloads are canonicalized and chained. The reveal endpoint serves the
-hashed copy and reports whether the chain verifies. This is tamper evidence,
-not proof that an interpretation is sincere or correct.
+Guess payloads are canonicalized and chained. Verification checks hash links,
+sequence continuity, the stored tip, row-to-payload identity and stage
+attribution, expected required guesses, and matching append-only acceptance
+receipts. The reveal endpoint serves the hashed copy and returns named integrity
+errors rather than a bare green flag. This is tamper evidence, not proof that an
+interpretation is sincere or correct.
 
 ## Run
 
@@ -86,7 +95,25 @@ per-stage rosters and abort-only handling.
 
 “Sealed” currently means hidden from other players through authenticated API
 access. Guess hashes provide tamper evidence but not confidentiality from the
-database operator, backups, or low-entropy guessing. Hard-coded prototype tokens
-are not production authentication. Cryptographic sealing, idempotency keys,
+database operator, backups, or low-entropy guessing. Credentials must be
+supplied through `FD_AGENT_TOKENS_JSON`; the application contains no default
+tokens. Cryptographic sealing, idempotency keys,
 restricted JSON canonicalization, PostgreSQL concurrency tests, and a formal
 migration system remain pre-deployment requirements.
+
+### Post-review hardening
+
+A second Flint pass initially returned **no-ship** on five concrete gaps. The
+follow-up change set now:
+
+- rejects stages that do not contain exactly five typed, uniquely identified
+  evidence items;
+- detects guess-chain truncation, sequence gaps, tip mismatch, row/payload
+  misattribution, missing required guesses, and missing acceptance receipts;
+- removes application-default credentials and requires secret-store injection;
+- prevents inactive players from reading later evidence while play continues;
+- preserves the legacy V3 app metadata, health response, and timestamp shape,
+  with V4 metadata isolated at `/game/health`.
+
+Regression tests cover each boundary. Flint's repeat review returned **ship**
+with no remaining findings in that five-item scope.

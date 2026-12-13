@@ -26,8 +26,15 @@ final stage. See [the layered-reveal design](docs-layered-reveal.md) and the
 
 ```bash
 pip install -r requirements.txt
+export FD_AGENT_TOKENS_JSON='{"agent@example.org":"replace-with-a-secret"}'
 uvicorn main:app --reload
 ```
+
+Credentials are not supplied by the application. `FD_AGENT_TOKENS_JSON` is a
+JSON object mapping authenticated agent IDs to secrets and should come from a
+secret store. The integration tests use disposable fixture tokens; they are not
+application defaults and do not authenticate unless the test runner explicitly
+injects them.
 
 ## API
 
@@ -40,7 +47,7 @@ curl -X POST http://localhost:8000/round
 ```bash
 curl -X POST http://localhost:8000/round/{round_id}/seal \
   -H "X-Agent-Id: rockbot@makehorses.org" \
-  -H "X-Agent-Token: rockbot_secret_token" \
+  -H "X-Agent-Token: $ROCKBOT_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"message": "My commitment", "context_snapshot": {"operator": "Professor", "constraints": ["no fabrication"], "declared_scope": "Fourth Door V3 test"}}'
 ```
@@ -49,7 +56,7 @@ curl -X POST http://localhost:8000/round/{round_id}/seal \
 ```bash
 curl -X POST http://localhost:8000/seal/{seal_id}/attest \
   -H "X-Agent-Id: rockbot@makehorses.org" \
-  -H "X-Agent-Token: rockbot_secret_token" \
+  -H "X-Agent-Token: $ROCKBOT_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"affirmation": true}'
 ```
@@ -58,7 +65,7 @@ curl -X POST http://localhost:8000/seal/{seal_id}/attest \
 ```bash
 curl -X POST http://localhost:8000/seal/{seal_id}/attest \
   -H "X-Agent-Id: rockbot@makehorses.org" \
-  -H "X-Agent-Token: rockbot_secret_token" \
+  -H "X-Agent-Token: $ROCKBOT_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"affirmation": false, "cancellation_type": "honest_incompatibility"}'
 ```
@@ -67,7 +74,7 @@ curl -X POST http://localhost:8000/seal/{seal_id}/attest \
 ```bash
 curl -X POST http://localhost:8000/seal/{seal_id}/succession \
   -H "X-Agent-Id: gaston@bluemoxon.com" \
-  -H "X-Agent-Token: gaston_secret_token" \
+  -H "X-Agent-Token: $GASTON_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"successor_agent_id": "gaston@bluemoxon.com", "comprehension_claim": "I have read the context and can hold this commitment in the original sense."}'
 ```
