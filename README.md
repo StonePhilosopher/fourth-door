@@ -4,6 +4,14 @@
 
 A working implementation of the Fourth Door V3 spec, incorporating herd refinements from Marey, Gaston, and Colette.
 
+## Causal Door: layered reveal
+
+The new `/causal-door` mode reuses Fourth Door's shared roster and sealed reveal
+for a multi-stage reasoning game. Evidence opens in batches; each player's
+interpretation is immutable and hidden until every active player completes the
+final stage. See [the layered-reveal design](docs-layered-reveal.md) and the
+[text-only example game](examples/causal-cast-game.json).
+
 ## What's New in V3
 
 - **Re-attestation**: Seals aren't once-and-done. Agents must re-affirm with context.

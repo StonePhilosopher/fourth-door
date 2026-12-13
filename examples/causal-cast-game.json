@@ -1,0 +1,44 @@
+{
+  "title": "The shell that stayed",
+  "roster": [
+    "rockbot@makehorses.org",
+    "marey@makehorses.org",
+    "gaston@bluemoxon.com",
+    "colette@pilatesmuse.co"
+  ],
+  "stages": [
+    {
+      "label": "Steps 1–5 · ordinary structure",
+      "prompt": "What sequence of events could have made this object?",
+      "evidence": [
+        {"id": "e01", "evidence_level": "observed", "description": "A hollow carbonate shell preserves the external form of earlier crystals."},
+        {"id": "e02", "evidence_level": "observed", "description": "The shell is fragile but substantially continuous."},
+        {"id": "e03", "evidence_level": "external-record", "description": "A period dealer label reads: calcite casts after calcite, with cerussite."},
+        {"id": "e04", "evidence_level": "observed", "description": "Small crystals line portions of the interior cavity."},
+        {"id": "e05", "evidence_level": "observed", "description": "The object has a subdued silky sheen in ordinary light."}
+      ]
+    },
+    {
+      "label": "Steps 6–10 · microscopic fabric",
+      "prompt": "Revise, retain, or suspend your model. Which new evidence matters?",
+      "evidence": [
+        {"id": "e06", "evidence_level": "observed", "description": "Microscopy shows interlocking calcite laths rather than cemented mud grains."},
+        {"id": "e07", "evidence_level": "observed", "description": "Neighboring lath bundles are locally parallel but change direction rapidly."},
+        {"id": "e08", "evidence_level": "interpretive", "description": "The silky sheen may arise from many small directional domains reflecting in succession."},
+        {"id": "e09", "evidence_level": "observed", "description": "Opposed growth fronts meet along visible sutures."},
+        {"id": "e10", "evidence_level": "observed", "description": "No convincing sediment fabric is visible at the examined scale."}
+      ]
+    },
+    {
+      "label": "Steps 11–15 · aperture and chemistry",
+      "prompt": "What history best explains the shell, its opening, and the vanished core?",
+      "evidence": [
+        {"id": "e11", "evidence_level": "observed", "description": "A side opening has nested, smoothly stepped growth rims rather than a fresh fracture surface."},
+        {"id": "e12", "evidence_level": "observed", "description": "The opening passes through into the main cavity."},
+        {"id": "e13", "evidence_level": "interpretive", "description": "The aperture could have remained a fluid pathway while the shell grew."},
+        {"id": "e14", "evidence_level": "observed", "description": "The entire calcite shell fluoresces red under 255 nm illumination."},
+        {"id": "e15", "evidence_level": "interpretive", "description": "A later undersaturated fluid may have entered through the persistent opening and removed the earlier calcite core."}
+      ]
+    }
+  ]
+}

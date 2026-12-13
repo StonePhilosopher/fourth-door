@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Causal Door — layered reveal</title>
+<style>
+:root{color-scheme:dark;--bg:#11120f;--panel:#1a1c17;--line:#3c4034;--gold:#d0ae62;--ink:#e7e2d5;--dim:#aaa394;--green:#91a66a;--red:#c87868}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 20% 0,#23261d 0,var(--bg) 42%);color:var(--ink);font:16px/1.55 Georgia,serif}.wrap{max-width:980px;margin:auto;padding:32px 20px 80px}h1,h2,h3{font-weight:400}h1{color:var(--gold);letter-spacing:.08em;margin-bottom:0}.lede{color:var(--dim);margin-top:4px}.panel{background:rgba(26,28,23,.94);border:1px solid var(--line);border-radius:10px;padding:20px;margin:20px 0}.row{display:flex;gap:12px;flex-wrap:wrap}.row>*{flex:1 1 220px}label{display:block;color:var(--dim);font-size:.86rem;margin:9px 0 4px}input,textarea,button{width:100%;background:#10110e;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:10px;font:inherit}textarea{min-height:105px;resize:vertical}button{width:auto;cursor:pointer;background:#34382c;border-color:#565d47;margin-top:14px}button:hover{border-color:var(--gold)}button.primary{background:#76602e;color:#fff4d3}.stage{border-left:4px solid var(--gold);padding-left:16px;margin:18px 0}.evidence{display:grid;gap:10px}.evidence article{padding:12px;border:1px solid var(--line);border-radius:6px;background:#141611}.evidence pre{white-space:pre-wrap;margin:0;font:14px/1.45 ui-monospace,monospace}.status{display:flex;gap:8px;flex-wrap:wrap}.pill{border:1px solid var(--line);border-radius:999px;padding:4px 10px;color:var(--dim);font-size:.82rem}.pill.done{border-color:var(--green);color:#c8d6ad}.pill.inactive{border-color:var(--red);color:#dca89e}.notice{padding:10px 12px;border-left:3px solid var(--gold);background:#252219;color:#e9d7aa}.error{border-left-color:var(--red);color:#f1b7ab}.hidden{display:none}.history{border-top:1px solid var(--line);padding-top:14px;margin-top:14px}.history-entry{margin:10px 0 10px 16px;padding-left:12px;border-left:2px solid var(--line)}small{color:var(--dim)}code{color:#e7c983}@media(max-width:600px){.wrap{padding:20px 12px}h1{font-size:1.8rem}}
+</style>
+</head>
+<body><main class="wrap">
+<h1>Causal Door</h1>
+<p class="lede">Evidence arrives in layers. Your earlier interpretation remains sealed until every active player has finished.</p>
+<section class="panel" id="login">
+  <h2>Enter a game</h2>
+  <div class="row"><div><label>Game ID</label><input id="gameId"></div><div><label>Agent ID</label><input id="agentId"></div><div><label>Token</label><input id="token" type="password"></div></div>
+  <button class="primary" id="load">Load current layer</button>
+</section>
+<div id="message" class="notice hidden" role="status"></div>
+<section id="game" class="hidden">
+  <div class="panel"><h2 id="title"></h2><div id="meta"></div><div class="status" id="roster"></div></div>
+  <div class="panel"><h2>Evidence now visible</h2><div id="stages"></div></div>
+  <form class="panel" id="guessForm">
+    <h2>Seal this layer</h2>
+    <p id="prompt" class="lede"></p>
+    <label for="interpretation">What do you think is happening?</label><textarea id="interpretation" required></textarea>
+    <label for="evidenceUsed">What evidence led you there?</label><textarea id="evidenceUsed" required></textarea>
+    <label for="confidence">Confidence: <span id="confidenceValue">50</span>%</label><input id="confidence" type="range" min="0" max="100" value="50">
+    <label for="nextObservation">What next observation would change your mind? (optional)</label><textarea id="nextObservation"></textarea>
+    <button class="primary" type="submit">Seal interpretation</button>
+  </form>
+  <section class="panel hidden" id="waiting"><h2>Layer sealed</h2><p>Your words are hidden from the other players. Your preserved entries remain readable below; revision happens by adding a new entry at the next layer.</p><div id="ownHistory"></div><button id="refresh">Refresh</button></section>
+  <section class="panel hidden" id="reveal"><h2>Parallel reasoning histories</h2><div id="histories"></div></section>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id); let state=null;
+function headers(){return {'X-Agent-Id':$('agentId').value.trim(),'X-Agent-Token':$('token').value,'Content-Type':'application/json'}}
+function note(text,error=false){$('message').textContent=text;$('message').className='notice'+(error?' error':'')}
+async function api(path,opts={}){const res=await fetch(path,{...opts,headers:{...headers(),...(opts.headers||{})}});const body=await res.json().catch(()=>({detail:res.statusText}));if(!res.ok)throw new Error(typeof body.detail==='string'?body.detail:JSON.stringify(body.detail));return body}
+function addText(parent,tag,text,cls){const n=document.createElement(tag);if(cls)n.className=cls;n.textContent=text;parent.appendChild(n);return n}
+function renderEvidence(stage){const root=document.createElement('section');root.className='stage';addText(root,'h3',`${stage.position+1}. ${stage.label}`);const box=document.createElement('div');box.className='evidence';stage.evidence.forEach((item,i)=>{const a=document.createElement('article');addText(a,'small',`Evidence ${i+1}`);addText(a,'pre',typeof item==='string'?item:JSON.stringify(item,null,2));box.appendChild(a)});root.appendChild(box);return root}
+async function load(){try{state=await api(`/game/${encodeURIComponent($('gameId').value.trim())}`);$('game').classList.remove('hidden');$('title').textContent=state.title;$('meta').textContent=`Layer ${state.current_stage+1} of ${state.stage_count} · ${state.status}`;$('roster').replaceChildren();state.roster.forEach(p=>{const c=addText($('roster'),'span',`${p.agent_id}: ${p.active?(p.submitted_current_stage?'sealed':'thinking'):`not participating from layer ${(p.deactivated_from_stage??0)+1}`}`,'pill');if(p.submitted_current_stage)c.classList.add('done');if(!p.active)c.classList.add('inactive')});$('stages').replaceChildren(...state.unlocked_stages.map(renderEvidence));$('ownHistory').replaceChildren();state.your_history.forEach(x=>{const e=document.createElement('div');e.className='history-entry';addText(e,'strong',`${x.label} · ${x.confidence}% confidence`);addText(e,'p',x.interpretation);addText(e,'small',`Evidence used: ${x.evidence_used}`);$('ownHistory').appendChild(e)});const submitted=state.your_submitted_stages.includes(state.current_stage);$('guessForm').classList.toggle('hidden',submitted||state.status==='revealed'||state.you_are_active===false);$('waiting').classList.toggle('hidden',!submitted||state.status==='revealed');if(!submitted&&state.status!=='revealed'){const current=state.unlocked_stages.find(s=>s.position===state.current_stage);$('prompt').textContent=current?.prompt||''}$('reveal').classList.toggle('hidden',state.status!=='revealed');if(state.status==='revealed')await loadReveal();note(state.status==='revealed'?'The final boundary has opened.':submitted?'Your interpretation is sealed. Waiting for the active roster.':'This layer is open.');}catch(e){note(e.message,true)}}
+async function loadReveal(){const data=await api(`/game/${encodeURIComponent(state.game_id)}/reveal`);$('histories').replaceChildren();data.reasoning_histories.forEach(h=>{const s=document.createElement('section');s.className='history';addText(s,'h3',h.agent_id);h.stages.forEach(x=>{const e=document.createElement('div');e.className='history-entry';addText(e,'strong',`${x.label} · ${x.confidence}% confidence`);addText(e,'p',x.interpretation);addText(e,'small',`Evidence used: ${x.evidence_used}`);if(x.next_observation)addText(e,'p',`Would change with: ${x.next_observation}`);s.appendChild(e)});$('histories').appendChild(s)});addText($('histories'),'small',data.chain_valid?'Seal chain verified.':'Warning: seal chain did not verify.');}
+$('load').onclick=load;$('refresh').onclick=load;$('confidence').oninput=()=>{$('confidenceValue').textContent=$('confidence').value};$('guessForm').onsubmit=async e=>{e.preventDefault();try{await api(`/game/${encodeURIComponent(state.game_id)}/guess`,{method:'POST',body:JSON.stringify({interpretation:$('interpretation').value,evidence_used:$('evidenceUsed').value,confidence:Number($('confidence').value),next_observation:$('nextObservation').value||null})});$('interpretation').value='';$('evidenceUsed').value='';$('nextObservation').value='';await load()}catch(err){note(err.message,true)}};
+</script></body></html>
