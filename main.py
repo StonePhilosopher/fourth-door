@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 import hashlib
 import json
 import os
+import secrets
 from datetime import datetime, timezone
 
 from models import (
@@ -35,10 +36,16 @@ def load_agent_tokens() -> dict[str, str]:
         except json.JSONDecodeError as exc:
             raise RuntimeError(f"FD_AGENT_TOKENS_JSON is invalid JSON: {exc}") from exc
         if not isinstance(tokens, dict) or not all(
-            isinstance(agent_id, str) and isinstance(token, str)
+            isinstance(agent_id, str)
+            and bool(agent_id)
+            and isinstance(token, str)
+            and bool(token)
             for agent_id, token in tokens.items()
         ):
-            raise RuntimeError("FD_AGENT_TOKENS_JSON must be a string-to-string object")
+            raise RuntimeError(
+                "FD_AGENT_TOKENS_JSON must be a non-empty-string to "
+                "non-empty-string object"
+            )
         return tokens
     return {}
 
@@ -59,7 +66,9 @@ def get_db():
 # Dependency: verify auth
 def verify_agent(x_agent_id: str = Header(...), x_agent_token: str = Header(...)):
     expected = AGENT_TOKENS.get(x_agent_id)
-    if not expected or x_agent_token != expected:
+    # Keep the prototype fail-closed when no credential map is configured and
+    # avoid an ordinary early-exit string comparison for configured secrets.
+    if expected is None or not secrets.compare_digest(x_agent_token, expected):
         raise HTTPException(status_code=401, detail="Invalid agent credentials")
     return x_agent_id
 
@@ -154,12 +163,29 @@ def payload_for_serving(seal: Seal) -> dict:
 def guess_payload_for_serving(guess: RevealGuess) -> dict:
     """Serve exactly the canonical interpretation payload that was hashed."""
     try:
-        return json.loads(guess.canonical_payload)
+        payload = json.loads(guess.canonical_payload)
     except json.JSONDecodeError as exc:
         raise HTTPException(
             status_code=500,
             detail=f"Guess {guess.id} has invalid canonical payload: {exc}",
         )
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=500,
+            detail=f"Guess {guess.id} canonical payload is not an object",
+        )
+    return payload
+
+
+def game_event_payload_for_serving(event: RevealGameEvent) -> dict:
+    """Keep a damaged event visible without making the final reveal unavailable."""
+    try:
+        payload = json.loads(event.canonical_payload)
+    except (json.JSONDecodeError, TypeError):
+        return {"integrity_error": "canonical event payload is invalid JSON"}
+    if not isinstance(payload, dict):
+        return {"integrity_error": "canonical event payload is not an object"}
+    return payload
 
 
 def active_roster(game: RevealGame) -> list[RevealParticipant]:
@@ -252,6 +278,9 @@ def verify_reveal_integrity(game: RevealGame, db: Session) -> tuple[list[RevealG
         except json.JSONDecodeError:
             errors.append(f"guess {guess.id} canonical payload is invalid JSON")
             payload = {}
+        if not isinstance(payload, dict):
+            errors.append(f"guess {guess.id} canonical payload is not an object")
+            payload = {}
         stage = stages_by_id.get(guess.stage_id)
         expected_metadata = {
             "type": "layered-interpretation",
@@ -293,19 +322,36 @@ def verify_reveal_integrity(game: RevealGame, db: Session) -> tuple[list[RevealG
         errors.append(
             f"event count {len(events)} does not match next sequence {game.next_event_sequence}"
         )
-    accepted_hashes: list[str] = []
+    accepted_receipts: list[tuple[RevealGameEvent, dict]] = []
     for expected_sequence, event in enumerate(events):
         if event.sequence != expected_sequence:
             errors.append(
                 f"event sequence discontinuity: expected {expected_sequence}, got {event.sequence}"
             )
+        event_payload = game_event_payload_for_serving(event)
+        if "integrity_error" in event_payload:
+            errors.append(f"game event {event.id} {event_payload['integrity_error']}")
         if event.event_type == "GUESS_ACCEPTED":
-            try:
-                accepted_hashes.append(json.loads(event.canonical_payload)["guess_hash"])
-            except (json.JSONDecodeError, KeyError, TypeError):
+            if "integrity_error" not in event_payload:
+                receipt = event_payload
+                accepted_receipts.append((event, receipt))
+            else:
                 errors.append(f"guess receipt event {event.id} is malformed")
-    if accepted_hashes != [guess.guess_hash for guess in guesses]:
+    if len(accepted_receipts) != len(guesses):
         errors.append("guess rows do not match the ordered GUESS_ACCEPTED receipts")
+    for index, ((event, receipt), guess) in enumerate(zip(accepted_receipts, guesses)):
+        stage = stages_by_id.get(guess.stage_id)
+        expected_receipt = {
+            "stage": stage.position if stage else None,
+            "agent_id": guess.agent_id,
+            "guess_hash": guess.guess_hash,
+        }
+        for key, value in expected_receipt.items():
+            if receipt.get(key) != value:
+                errors.append(
+                    f"guess receipt event {event.id} {key} does not match "
+                    f"guess sequence {index}"
+                )
 
     if game.status == "revealed":
         for stage in game.stages:
@@ -995,16 +1041,21 @@ def reveal_game_histories(
         for stage in game.stages:
             guess = next((g for g in stage.guesses if g.agent_id == participant.agent_id), None)
             if guess:
-                payload = guess_payload_for_serving(guess)
+                try:
+                    payload = guess_payload_for_serving(guess)
+                except HTTPException:
+                    # The verifier has already named this corruption. Keep the
+                    # reveal available so callers can inspect chain_errors.
+                    payload = {}
                 entries.append(
                     {
                         "stage": stage.position,
                         "label": stage.label,
-                        "interpretation": payload["interpretation"],
-                        "evidence_used": payload["evidence_used"],
-                        "confidence": payload["confidence"],
+                        "interpretation": payload.get("interpretation"),
+                        "evidence_used": payload.get("evidence_used"),
+                        "confidence": payload.get("confidence"),
                         "next_observation": payload.get("next_observation"),
-                        "timestamp": payload["timestamp"],
+                        "timestamp": payload.get("timestamp"),
                         "guess_hash": guess.guess_hash,
                     }
                 )
@@ -1034,7 +1085,7 @@ def reveal_game_histories(
         {
             "sequence": event.sequence,
             "event_type": event.event_type,
-            "payload": json.loads(event.canonical_payload),
+            "payload": game_event_payload_for_serving(event),
             "created_at": event.created_at.isoformat() if event.created_at else None,
         }
         for event in db.query(RevealGameEvent)

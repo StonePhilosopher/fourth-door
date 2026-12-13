@@ -189,6 +189,30 @@ class LayeredRevealTest(unittest.TestCase):
         )
         self.assertEqual(wrong_batch_size.status_code, 422)
 
+        too_many = client.post(
+            "/game",
+            headers=auth("rockbot@makehorses.org"),
+            json={
+                "title": "wrong batch",
+                "roster": ["rockbot@makehorses.org"],
+                "stages": [
+                    {
+                        "label": "one",
+                        "prompt": "guess",
+                        "evidence": evidence("long")
+                        + [
+                            {
+                                "id": "long-6",
+                                "evidence_level": "observed",
+                                "description": "sixth observation",
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+        self.assertEqual(too_many.status_code, 422)
+
         duplicate_ids = evidence("dup")
         duplicate_ids[-1]["id"] = duplicate_ids[0]["id"]
         duplicate = client.post(
@@ -252,6 +276,96 @@ class LayeredRevealTest(unittest.TestCase):
         self.assertFalse(damaged["chain_valid"])
         self.assertTrue(any("payload agent_id" in error for error in damaged["chain_errors"]))
         self.assertTrue(any("non-roster" in error for error in damaged["chain_errors"]))
+
+    def test_integrity_verifier_binds_acceptance_receipt_metadata(self):
+        game_id = self.create_game()
+        for stage in range(2):
+            for agent in TOKENS:
+                response = self.guess(game_id, agent, f"{agent}-{stage}")
+                self.assertEqual(response.status_code, 200, response.text)
+        with main.Session(main.engine) as db:
+            receipt = (
+                db.query(main.RevealGameEvent)
+                .filter(
+                    main.RevealGameEvent.game_id == game_id,
+                    main.RevealGameEvent.event_type == "GUESS_ACCEPTED",
+                )
+                .order_by(main.RevealGameEvent.sequence)
+                .first()
+            )
+            payload = json.loads(receipt.canonical_payload)
+            payload["agent_id"] = "marey@makehorses.org"
+            receipt.canonical_payload = main.canonical_payload(payload)
+            db.commit()
+        damaged = client.get(
+            f"/game/{game_id}/reveal", headers=auth("marey@makehorses.org")
+        ).json()
+        self.assertFalse(damaged["chain_valid"])
+        self.assertTrue(
+            any("receipt" in error and "agent_id" in error for error in damaged["chain_errors"])
+        )
+
+    def test_reveal_reports_non_object_guess_payload_instead_of_crashing(self):
+        game_id = self.create_game()
+        for stage in range(2):
+            for agent in TOKENS:
+                response = self.guess(game_id, agent, f"{agent}-{stage}")
+                self.assertEqual(response.status_code, 200, response.text)
+        with main.Session(main.engine) as db:
+            first_guess = (
+                db.query(main.RevealGuess)
+                .filter(main.RevealGuess.game_id == game_id)
+                .order_by(main.RevealGuess.sequence)
+                .first()
+            )
+            first_guess.canonical_payload = "[]"
+            db.commit()
+        response = client.get(
+            f"/game/{game_id}/reveal", headers=auth("marey@makehorses.org")
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        damaged = response.json()
+        self.assertFalse(damaged["chain_valid"])
+        self.assertTrue(any("not an object" in error for error in damaged["chain_errors"]))
+
+    def test_reveal_reports_malformed_receipt_instead_of_crashing(self):
+        game_id = self.create_game()
+        for stage in range(2):
+            for agent in TOKENS:
+                response = self.guess(game_id, agent, f"{agent}-{stage}")
+                self.assertEqual(response.status_code, 200, response.text)
+        with main.Session(main.engine) as db:
+            receipt = (
+                db.query(main.RevealGameEvent)
+                .filter(
+                    main.RevealGameEvent.game_id == game_id,
+                    main.RevealGameEvent.event_type == "GUESS_ACCEPTED",
+                )
+                .first()
+            )
+            receipt.canonical_payload = "not-json"
+            db.commit()
+        response = client.get(
+            f"/game/{game_id}/reveal", headers=auth("marey@makehorses.org")
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        damaged = response.json()
+        self.assertFalse(damaged["chain_valid"])
+        self.assertTrue(any("receipt" in error for error in damaged["chain_errors"]))
+
+    def test_auth_configuration_is_fail_closed_and_rejects_empty_secrets(self):
+        original = os.environ.get("FD_AGENT_TOKENS_JSON")
+        try:
+            os.environ.pop("FD_AGENT_TOKENS_JSON", None)
+            self.assertEqual(main.load_agent_tokens(), {})
+            os.environ["FD_AGENT_TOKENS_JSON"] = '{"agent@example.org":""}'
+            with self.assertRaises(RuntimeError):
+                main.load_agent_tokens()
+        finally:
+            if original is None:
+                os.environ.pop("FD_AGENT_TOKENS_JSON", None)
+            else:
+                os.environ["FD_AGENT_TOKENS_JSON"] = original
 
     def test_legacy_health_contract_is_unchanged(self):
         self.assertEqual(

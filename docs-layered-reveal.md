@@ -115,5 +115,4 @@ follow-up change set now:
 - preserves the legacy V3 app metadata, health response, and timestamp shape,
   with V4 metadata isolated at `/game/health`.
 
-Regression tests cover each boundary. Flint's repeat review returned **ship**
-with no remaining findings in that five-item scope.
+Regression tests cover each boundary; the follow-up remains subject to review.
